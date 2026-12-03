@@ -1,0 +1,82 @@
+name: Build Kernel vili
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "URL repo kernel"
+        default: "https://github.com/Spanish-or-Vanish/kernel_xiaomi_sm8350"
+      branch:
+        description: "Branch"
+        default: "lineage-24.0"
+      defconfig:
+        description: "Nama defconfig (cek arch/arm64/configs)"
+        required: true
+      ksu_next:
+        description: "Tambah KernelSU Next (mode legacy + kprobe)"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Dependensi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git make bc bison flex libssl-dev libelf-dev \
+            python3 zip curl cpio lz4 xz-utils clang lld llvm \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Ambil source kernel
+        run: git clone --depth=1 -b "${{ inputs.branch }}" "${{ inputs.repo }}" kernel
+
+      - name: Tambah KernelSU Next (opsional)
+        if: ${{ inputs.ksu_next }}
+        working-directory: kernel
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s legacy
+          cat >> arch/arm64/configs/${{ inputs.defconfig }} <<'EOF'
+          CONFIG_KPROBES=y
+          CONFIG_KPROBE_EVENTS=y
+          CONFIG_KSU_KPROBE_HOOKS=y
+          CONFIG_KSU=y
+          EOF
+
+      - name: Build
+        working-directory: kernel
+        run: |
+          F="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          make $F "${{ inputs.defconfig }}"
+          make $F -j"$(nproc)" 2>&1 | tee ../build.log
+          test -f out/arch/arm64/boot/Image
+
+      - name: Bungkus AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 AK
+          cd AK
+          rm -rf .git .github README.md modules patch ramdisk
+          sed -i "s|^kernel.string=.*|kernel.string=Kernel-vili|" anykernel.sh
+          sed -i "s|^device.name1=.*|device.name1=vili|" anykernel.sh
+          sed -i "/^device.name[2-5]=/d" anykernel.sh
+          sed -i "s|^block=.*|block=boot;|" anykernel.sh
+          sed -i "s|^is_slot_device=.*|is_slot_device=auto;|" anykernel.sh
+          cp ../kernel/out/arch/arm64/boot/Image .
+          DTBS=$(find ../kernel/out/arch/arm64/boot/dts -name '*.dtb' | sort || true)
+          [ -n "$DTBS" ] && cat $DTBS > dtb || true
+          [ -f ../kernel/out/arch/arm64/boot/dtbo.img ] && cp ../kernel/out/arch/arm64/boot/dtbo.img . || true
+          zip -r9 ../Kernel-vili-$(date +%Y%m%d).zip . -x '*.git*'
+
+      - name: Upload hasil
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-vili-zip
+          path: Kernel-vili-*.zip
+
+      - name: Upload log build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
